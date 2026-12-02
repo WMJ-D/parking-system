@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhibo.parking.mapper.BizQueryMapper">
+
+    <sql id="spotFrom">
+        FROM spots s JOIN zones z ON z.id=s.zone_id LEFT JOIN vehicles v ON v.id=s.vehicle_id
+    </sql>
+
+    <sql id="spotWhere">
+        <where>
+            <if test="zoneId != null and zoneId != ''">AND s.zone_id = #{zoneId}</if>
+            <if test="status != null and status != ''">AND s.status = #{status}</if>
+            <if test="keyword != null and keyword != ''">
+                AND (s.spot_no LIKE CONCAT('%', #{keyword}, '%') OR v.plate_no LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+    </sql>
+
+    <select id="countSpots" resultType="long">
+        SELECT COUNT(*) <include refid="spotFrom"/> <include refid="spotWhere"/>
+    </select>
+
+    <select id="listSpots" resultType="map">
+        SELECT s.*, z.name zone_name, v.plate_no, v.owner_name
+        <include refid="spotFrom"/>
+        <include refid="spotWhere"/>
+        ORDER BY s.spot_no
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="listSpotMap" resultType="map">
+        SELECT s.*, z.name zone_name, v.plate_no, v.owner_name, v.phone
+        FROM spots s JOIN zones z ON z.id=s.zone_id LEFT JOIN vehicles v ON v.id=s.vehicle_id
+        ORDER BY z.id, s.spot_no
+    </select>
+
+    <sql id="recordWhere">
+        <where>
+            <if test="status != null and status != ''">AND r.status = #{status}</if>
+            <if test="keyword != null and keyword != ''">AND r.plate_no LIKE CONCAT('%', #{keyword}, '%')</if>
+            <if test="start != null and start != ''">AND r.entry_time &gt;= #{start}</if>
+            <if test="end != null and end != ''">AND r.entry_time &lt;= #{end}</if>
+        </where>
+    </sql>
+
+    <select id="countRecords" resultType="long">
+        SELECT COUNT(*) FROM records r <include refid="recordWhere"/>
+    </select>
+
+    <select id="listRecords" resultType="map">
+        SELECT r.*, s.spot_no
+        FROM records r LEFT JOIN spots s ON s.id = r.spot_id
+        <include refid="recordWhere"/>
+        ORDER BY r.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="listPayments" resultType="map">
+        SELECT p.*, v.plate_no, v.owner_name
+        FROM payments p JOIN vehicles v ON v.id=p.vehicle_id
+        ORDER BY p.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="debtSummary" resultType="map">
+        SELECT plate_no, COUNT(*) cnt, SUM(fee) total, MAX(exit_time) last_time
+        FROM records WHERE status='out' AND pay_status='unpaid' AND fee&gt;0
+        GROUP BY plate_no ORDER BY total DESC
+    </select>
+
+    <select id="debtDetail" resultType="map">
+        SELECT r.*, s.spot_no FROM records r LEFT JOIN spots s ON s.id=r.spot_id
+        WHERE r.plate_no=#{plateNo} AND r.status='out' AND r.pay_status='unpaid'
+        ORDER BY r.exit_time DESC
+    </select>
+
+    <select id="incomeDaily" resultType="map">
+        SELECT DATE(exit_time) d, COUNT(*) cnt, IFNULL(SUM(actual_fee),0) income
+        FROM records WHERE status='out' AND DATE_FORMAT(exit_time,'%Y-%m')=#{month}
+        GROUP BY DATE(exit_time) ORDER BY d
+    </select>
+
+    <select id="incomeSum" resultType="map">
+        SELECT COUNT(*) cnt, IFNULL(SUM(actual_fee),0) income FROM records
+        WHERE status='out' AND DATE_FORMAT(exit_time,'%Y-%m')=#{month}
+    </select>
+
+    <select id="spotStat" resultType="map">
+        SELECT COUNT(*) total,
+               SUM(status='occupied') occupied,
+               SUM(status='free') free,
+               SUM(status='disabled') disabled
+        FROM spots
+    </select>
+
+    <select id="spotTypeStat" resultType="map">
+        SELECT stype, COUNT(*) total, SUM(status='occupied') occupied, SUM(vehicle_id IS NOT NULL) bound
+        FROM spots GROUP BY stype
+    </select>
+
+    <select id="trend7d" resultType="map">
+        SELECT DATE(d.dt) dt, IFNULL(SUM(r.actual_fee),0) income, COUNT(r.id) cnt
+        FROM (SELECT CURDATE() - INTERVAL n DAY dt FROM
+              (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6) a) d
+        LEFT JOIN records r ON DATE(r.exit_time)=d.dt AND r.status='out'
+        GROUP BY d.dt ORDER BY d.dt
+    </select>
+
+    <select id="expireSoon" resultType="map">
+        SELECT id, plate_no, owner_name, card_expire FROM vehicles
+        WHERE monthly_card=1 AND card_expire IS NOT NULL AND card_expire &lt;= DATE_ADD(CURDATE(), INTERVAL 30 DAY)
+        ORDER BY card_expire
+    </select>
+
+    <select id="longStay" resultType="map">
+        SELECT r.plate_no, r.entry_time, s.spot_no, TIMESTAMPDIFF(HOUR, r.entry_time, NOW()) h
+        FROM records r LEFT JOIN spots s ON s.id=r.spot_id
+        WHERE r.status='in' AND r.entry_time &lt; NOW() - INTERVAL 24 HOUR
+        ORDER BY r.entry_time
+    </select>
+</mapper>
