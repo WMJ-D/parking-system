@@ -52,4 +52,10 @@ public interface BizQueryMapper {
     List<Map<String, Object>> expireSoon();
 
     List<Map<String, Object>> longStay();
+
+    Map<String, Object> todayFeeMix();
+
+    Map<String, Object> debtOverview();
+
+    Map<String, Object> todayAvgHours();
 }

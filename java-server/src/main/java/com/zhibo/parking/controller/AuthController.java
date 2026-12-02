@@ -2,6 +2,7 @@ package com.zhibo.parking.controller;
 
 import com.zhibo.parking.common.ApiResponse;
 import com.zhibo.parking.service.AuthService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -22,8 +23,9 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ApiResponse<Map<String, Object>> login(@RequestBody(required = false) Map<String, Object> body) {
-        return ApiResponse.ok(authService.login(str(body, "username"), str(body, "password")));
+    public ApiResponse<Map<String, Object>> login(@RequestBody(required = false) Map<String, Object> body,
+                                                  HttpServletRequest request) {
+        return ApiResponse.ok(authService.login(str(body, "username"), str(body, "password"), request));
     }
 
     @PostMapping("/refresh")
@@ -32,8 +34,9 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ApiResponse<Void> logout(@RequestBody(required = false) Map<String, Object> body) {
-        authService.logout(str(body, "refreshToken"));
+    public ApiResponse<Void> logout(@RequestBody(required = false) Map<String, Object> body,
+                                    HttpServletRequest request) {
+        authService.logout(str(body, "refreshToken"), request);
         return ApiResponse.ok();
     }
 

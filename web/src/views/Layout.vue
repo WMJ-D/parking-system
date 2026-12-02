@@ -121,7 +121,8 @@ const allMenus = [
   { path: '/reports', title: '报表中心', icon: 'TrendCharts' },
   { path: '/rules', title: '收费规则', icon: 'Coin' },
   { path: '/users', title: '系统用户', icon: 'UserFilled', admin: true },
-  { path: '/logs', title: '操作日志', icon: 'Document' }
+  { path: '/logs', title: '操作日志', icon: 'Document' },
+  { path: '/login-logs', title: '登录日志', icon: 'Key', admin: true }
 ]
 const menus = allMenus.filter(m => !m.admin || store.user?.role === 'admin')
 

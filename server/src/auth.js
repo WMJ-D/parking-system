@@ -104,14 +104,63 @@ function adminOnly(req, res, next) {
   next();
 }
 
-async function log(username, action, detail = '') {
+function maskSensitive(value) {
+  if (value == null) return value;
+  if (Array.isArray(value)) return value.map(maskSensitive);
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const key = String(k).toLowerCase().replace(/[-_]/g, '');
+      out[k] = ['password', 'oldpassword', 'newpassword', 'confirmpassword', 'apikey', 'token', 'refreshtoken', 'authorization', 'secret'].includes(key)
+        ? '******' : maskSensitive(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function cutText(s, max = 4000) {
+  const t = String(s || '');
+  return t.length > max ? t.slice(0, max) + '...(truncated)' : t;
+}
+
+async function log(username, action, detail = '', extra = {}) {
   try {
-    await pool.query('INSERT INTO logs (username, action, detail) VALUES (?, ?, ?)', [username, action, String(detail).slice(0, 490)]);
+    await pool.query(
+      `INSERT INTO logs (username, action, detail, method, path, query_string, request_body, response_code, response_body, ip, user_agent, duration_ms, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [username, action, String(detail || '').slice(0, 490),
+        extra.method || '', extra.path || '', extra.query || '',
+        extra.requestBody || null, extra.responseCode ?? null, extra.responseBody || null,
+        extra.ip || '', extra.userAgent || '', extra.durationMs ?? null, extra.status || '']
+    );
   } catch (e) { /* 日志失败不影响主流程 */ }
 }
 
+function clientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = forwarded || req.headers['x-real-ip'] || req.ip || req.socket?.remoteAddress || '';
+  return String(ip).slice(0, 64);
+}
+
+function clientUa(req) {
+  return String(req.headers['user-agent'] || '').slice(0, 400);
+}
+
+async function loginLog(username, userId, action, status, req, detail = '', extra = {}) {
+  try {
+    await pool.query(
+      `INSERT INTO login_logs (username, user_id, action, status, ip, user_agent, detail, method, path, query_string, request_body, response_code, response_body, duration_ms)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [username || '', userId || null, action, status, clientIp(req), clientUa(req), String(detail || '').slice(0, 200),
+        extra.method || (req && req.method) || '', extra.path || (req && req.path) || '', extra.query || (req && req.url && req.url.includes('?') ? req.url.split('?')[1] : '') || '',
+        extra.requestBody || null, extra.responseCode ?? null, extra.responseBody || null, extra.durationMs ?? null]
+    );
+  } catch (e) { /* 登录日志失败不影响主流程 */ }
+}
+
 module.exports = {
-  auth, adminOnly, log, SECRET,
+  auth, adminOnly, log, loginLog, maskSensitive, cutText, clientIp, clientUa, SECRET,
   ACCESS_TTL, REFRESH_TTL_DAYS,
   signAccessToken, issueTokenPair, issueRefreshToken,
   rotateRefreshToken, revokeRefreshToken, revokeAllForUser, cleanupExpired

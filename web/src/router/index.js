@@ -17,7 +17,8 @@ const routes = [
       { path: 'reports', component: () => import('../views/Reports.vue'), meta: { title: '报表中心' } },
       { path: 'rules', component: () => import('../views/Rules.vue'), meta: { title: '收费规则' } },
       { path: 'users', component: () => import('../views/Users.vue'), meta: { title: '系统用户', admin: true } },
-      { path: 'logs', component: () => import('../views/Logs.vue'), meta: { title: '操作日志' } }
+      { path: 'logs', component: () => import('../views/Logs.vue'), meta: { title: '操作日志' } },
+      { path: 'login-logs', component: () => import('../views/LoginLogs.vue'), meta: { title: '登录日志', admin: true } }
     ]
   },
   { path: '/:pathMatch(.*)*', redirect: '/' }

@@ -11,10 +11,20 @@
             </div>
           </div>
           <div class="ai-head-actions">
-            <button title="新建对话" @click="newChat"><el-icon :size="16"><Plus /></el-icon></button>
-            <button title="历史对话" @click="openHistory"><el-icon :size="16"><Clock /></el-icon></button>
-            <button v-if="userStore.isAdmin" title="大模型设置" @click="openSettings"><el-icon :size="16"><Setting /></el-icon></button>
-            <button title="关闭" @click="ai.togglePanel(false)"><el-icon :size="16"><Close /></el-icon></button>
+            <div class="ai-tool-group" role="toolbar" aria-label="对话工具">
+              <button class="ai-tool-btn" title="新建对话" @click="newChat">
+                <el-icon :size="15"><Plus /></el-icon>
+              </button>
+              <button class="ai-tool-btn" :class="{ active: showHistory }" title="历史对话" @click="openHistory">
+                <el-icon :size="15"><Clock /></el-icon>
+              </button>
+              <button v-if="userStore.isAdmin" class="ai-tool-btn" :class="{ active: showSettings }" title="大模型设置" @click="openSettings">
+                <el-icon :size="15"><Setting /></el-icon>
+              </button>
+            </div>
+            <button class="ai-close-btn" title="关闭助手" @click="ai.togglePanel(false)">
+              <el-icon :size="14"><Close /></el-icon>
+            </button>
           </div>
         </header>
 
@@ -410,13 +420,36 @@ function format(text) {
 }
 .ai-name { font-size: 15px; font-weight: 700; color: var(--text); line-height: 1.3; }
 .ai-sub { font-size: 11px; color: var(--text-3); margin-top: 1px; }
-.ai-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.ai-head-actions button {
-  width: 30px; height: 30px; border-radius: 8px;
-  display: inline-flex; align-items: center; justify-content: center;
-  color: var(--text-2); transition: background-color .15s, color .15s;
+.ai-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.ai-tool-group {
+  display: inline-flex; align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-soft);
 }
-.ai-head-actions button:hover { background: var(--hover-bg, rgba(255,255,255,.08)); color: var(--primary); }
+.ai-tool-btn {
+  width: 28px; height: 28px; border-radius: 7px; border: 0; background: transparent;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-2);
+  transition: background-color .15s, color .15s, box-shadow .15s;
+}
+.ai-tool-btn:hover { background: var(--hover-bg, color-mix(in srgb, var(--primary) 10%, transparent)); color: var(--primary); }
+.ai-tool-btn.active {
+  background: var(--surface-solid);
+  color: var(--primary);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.ai-close-btn {
+  width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text-3);
+  transition: background-color .15s, color .15s;
+}
+.ai-close-btn:hover {
+  background: color-mix(in srgb, var(--el-color-danger) 12%, transparent);
+  color: var(--el-color-danger);
+}
 
 .ai-section-title {
   font-size: 13px; font-weight: 600; color: var(--text);

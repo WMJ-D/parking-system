@@ -14,6 +14,7 @@ import com.zhibo.parking.entity.Vehicle;
 import com.zhibo.parking.entity.Zone;
 import com.zhibo.parking.mapper.BizQueryMapper;
 import com.zhibo.parking.mapper.FeeRuleMapper;
+import com.zhibo.parking.mapper.LoginLogMapper;
 import com.zhibo.parking.mapper.OpLogMapper;
 import com.zhibo.parking.mapper.ParkingRecordMapper;
 import com.zhibo.parking.mapper.PaymentMapper;
@@ -53,6 +54,7 @@ public class AiToolService {
             Map.entry("get_fee_rules", "收费规则"),
             Map.entry("query_payments", "月卡缴费记录"),
             Map.entry("query_logs", "操作日志"),
+            Map.entry("query_login_logs", "登录日志"),
             Map.entry("query_users", "系统用户"),
             Map.entry("add_vehicle", "登记车辆"),
             Map.entry("vehicle_entry", "车辆入场"),
@@ -65,33 +67,36 @@ public class AiToolService {
             Map.entry("navigate_page", "页面跳转"),
             Map.entry("export_income_report", "导出收入报表"),
             Map.entry("export_records", "导出进出记录"),
-            Map.entry("export_logs", "导出操作日志")
+            Map.entry("export_logs", "导出操作日志"),
+            Map.entry("export_login_logs", "导出登录日志")
     );
 
-    private static final Map<String, String> PAGE_PATHS = Map.of(
-            "dashboard", "/dashboard",
-            "spots", "/spots",
-            "vehicles", "/vehicles",
-            "records", "/records",
-            "payments", "/payments",
-            "debts", "/debts",
-            "reports", "/reports",
-            "rules", "/rules",
-            "users", "/users",
-            "logs", "/logs"
+    private static final Map<String, String> PAGE_PATHS = Map.ofEntries(
+            Map.entry("dashboard", "/dashboard"),
+            Map.entry("spots", "/spots"),
+            Map.entry("vehicles", "/vehicles"),
+            Map.entry("records", "/records"),
+            Map.entry("payments", "/payments"),
+            Map.entry("debts", "/debts"),
+            Map.entry("reports", "/reports"),
+            Map.entry("rules", "/rules"),
+            Map.entry("users", "/users"),
+            Map.entry("logs", "/logs"),
+            Map.entry("login-logs", "/login-logs")
     );
 
-    private static final Map<String, String> PAGE_NAMES = Map.of(
-            "dashboard", "数据看板",
-            "spots", "车位管理",
-            "vehicles", "车辆管理",
-            "records", "进出管理",
-            "payments", "月卡缴费",
-            "debts", "欠费管理",
-            "reports", "报表中心",
-            "rules", "收费规则",
-            "users", "系统用户",
-            "logs", "操作日志"
+    private static final Map<String, String> PAGE_NAMES = Map.ofEntries(
+            Map.entry("dashboard", "数据看板"),
+            Map.entry("spots", "车位管理"),
+            Map.entry("vehicles", "车辆管理"),
+            Map.entry("records", "进出管理"),
+            Map.entry("payments", "月卡缴费"),
+            Map.entry("debts", "欠费管理"),
+            Map.entry("reports", "报表中心"),
+            Map.entry("rules", "收费规则"),
+            Map.entry("users", "系统用户"),
+            Map.entry("logs", "操作日志"),
+            Map.entry("login-logs", "登录日志")
     );
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
@@ -106,6 +111,7 @@ public class AiToolService {
     private final PaymentMapper paymentMapper;
     private final SysUserMapper userMapper;
     private final OpLogMapper opLogMapper;
+    private final LoginLogMapper loginLogMapper;
     private final OpLogService opLogService;
 
     public AiToolService(BizQueryMapper bizQueryMapper,
@@ -117,6 +123,7 @@ public class AiToolService {
                          PaymentMapper paymentMapper,
                          SysUserMapper userMapper,
                          OpLogMapper opLogMapper,
+                         LoginLogMapper loginLogMapper,
                          OpLogService opLogService) {
         this.bizQueryMapper = bizQueryMapper;
         this.spotMapper = spotMapper;
@@ -127,6 +134,7 @@ public class AiToolService {
         this.paymentMapper = paymentMapper;
         this.userMapper = userMapper;
         this.opLogMapper = opLogMapper;
+        this.loginLogMapper = loginLogMapper;
         this.opLogService = opLogService;
     }
 
@@ -165,6 +173,12 @@ public class AiToolService {
                 "limit", prop("integer", "返回条数上限，默认10，最大50")
         )));
         defs.add(fn("query_logs", "查询最近的系统操作日志。", Map.of(
+                "limit", prop("integer", "返回条数上限，默认15，最大50")
+        )));
+        defs.add(fn("query_login_logs", "查询最近的登录日志（仅管理员）：登录成功、失败、退出。", Map.of(
+                "username", prop("string", "账号，支持模糊匹配"),
+                "status", prop("string", "success=成功，fail=失败"),
+                "action", prop("string", "login=登录，logout=退出，fail=失败"),
                 "limit", prop("integer", "返回条数上限，默认15，最大50")
         )));
         defs.add(fn("query_users", "查询系统用户列表（仅管理员可用）。", Map.of(
@@ -211,7 +225,7 @@ public class AiToolService {
                 "monthly_price", prop("number", "月卡价格（元/月）")
         )));
         defs.add(requiredFn("navigate_page", "打开系统的功能页面。用户说\"打开/去/看看 xx 页面\"时调用。", Map.of(
-                "page", prop("string", "页面标识：dashboard=数据看板，spots=车位管理，vehicles=车辆管理，records=进出管理，payments=月卡缴费，debts=欠费管理，reports=报表中心，rules=收费规则，users=系统用户（仅管理员），logs=操作日志"),
+                "page", prop("string", "页面标识：dashboard=数据看板，spots=车位管理，vehicles=车辆管理，records=进出管理，payments=月卡缴费，debts=欠费管理，reports=报表中心，rules=收费规则，users=系统用户（仅管理员），logs=操作日志，login-logs=登录日志（仅管理员）"),
                 "vehicle_id", prop("integer", "可选，跳转月卡缴费页时预选车辆ID")
         ), List.of("page")));
         defs.add(fn("export_income_report", "导出指定月份的收入报表 Excel 文件并触发浏览器下载。用户说\"导出收入报表\"\"下载收入报表\"时调用。", Map.of(
@@ -222,6 +236,11 @@ public class AiToolService {
                 "end", prop("string", "结束日期，格式 YYYY-MM-DD，不传默认当月最后一天")
         )));
         defs.add(fn("export_logs", "导出系统操作日志 Excel 文件并触发浏览器下载。用户说\"导出操作日志\"\"下载日志\"时调用。", Map.of()));
+        defs.add(fn("export_login_logs", "导出登录日志 Excel 文件并触发浏览器下载。仅管理员可用。", Map.of(
+                "username", prop("string", "账号，支持模糊匹配"),
+                "status", prop("string", "success=成功，fail=失败"),
+                "action", prop("string", "login=登录，logout=退出，fail=失败")
+        )));
         return defs;
     }
 
@@ -238,6 +257,7 @@ public class AiToolService {
             case "get_fee_rules" -> getFeeRules();
             case "query_payments" -> queryPayments(args);
             case "query_logs" -> queryLogs(args);
+            case "query_login_logs" -> queryLoginLogs(args, user);
             case "query_users" -> queryUsers(args, user);
             case "add_vehicle" -> addVehicle(args, user);
             case "vehicle_entry" -> vehicleEntry(args, user);
@@ -251,6 +271,7 @@ public class AiToolService {
             case "export_income_report" -> exportIncomeReport(args);
             case "export_records" -> exportRecords(args);
             case "export_logs" -> exportLogs();
+            case "export_login_logs" -> exportLoginLogs(args, user);
             default -> fail("不支持的工具：" + name);
         };
     }
@@ -533,6 +554,39 @@ public class AiToolService {
             ));
         }
         return ok("最近 " + list.size() + " 条操作日志", JsonMaps.of("list", list));
+    }
+
+    private Map<String, Object> queryLoginLogs(Map<String, Object> args, CurrentUser user) {
+        if (user == null || !user.isAdmin()) {
+            return fail("仅管理员可以查询登录日志");
+        }
+        QueryWrapper<com.zhibo.parking.entity.LoginLog> qw = new QueryWrapper<>();
+        String username = blankToNull(str(args.get("username")));
+        if (username != null) {
+            qw.like("username", username);
+        }
+        String status = blankToNull(str(args.get("status")));
+        if (status != null) {
+            qw.eq("status", status);
+        }
+        String action = blankToNull(str(args.get("action")));
+        if (action != null) {
+            qw.eq("action", action);
+        }
+        qw.orderByDesc("id").last("LIMIT " + limitOf(args.get("limit"), 15, 50));
+        List<Map<String, Object>> rows = MapNormalize.list(loginLogMapper.selectMaps(qw));
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            list.add(JsonMaps.of(
+                    "username", r.get("username"),
+                    "action", loginActionText(str(r.get("action"))),
+                    "status", "success".equals(String.valueOf(r.get("status"))) ? "成功" : "失败",
+                    "ip", r.get("ip") == null ? "" : r.get("ip"),
+                    "detail", r.get("detail") == null ? "" : r.get("detail"),
+                    "time", dt(r.get("created_at"))
+            ));
+        }
+        return ok("最近 " + list.size() + " 条登录日志", JsonMaps.of("list", list));
     }
 
     private Map<String, Object> queryUsers(Map<String, Object> args, CurrentUser user) {
@@ -871,8 +925,8 @@ public class AiToolService {
         if (page == null || !PAGE_PATHS.containsKey(page)) {
             return fail("未知页面：" + page);
         }
-        if ("users".equals(page) && (user == null || !user.isAdmin())) {
-            return fail("仅管理员可以打开系统用户页面");
+        if (("users".equals(page) || "login-logs".equals(page)) && (user == null || !user.isAdmin())) {
+            return fail("仅管理员可以打开该页面");
         }
         Map<String, Object> query = new LinkedHashMap<>();
         if ("payments".equals(page) && args.get("vehicle_id") != null) {
@@ -915,6 +969,33 @@ public class AiToolService {
         String stamp = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
         Map<String, Object> result = ok("已生成操作日志文件，正在下载", Map.of());
         result.put("download", JsonMaps.of("url", "/api/export/logs", "filename", "操作日志_" + stamp + ".xlsx"));
+        return result;
+    }
+
+    private Map<String, Object> exportLoginLogs(Map<String, Object> args, CurrentUser user) {
+        if (user == null || !user.isAdmin()) {
+            return fail("仅管理员可以导出登录日志");
+        }
+        String stamp = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        StringBuilder url = new StringBuilder("/api/export/login-logs");
+        List<String> qs = new ArrayList<>();
+        String username = blankToNull(str(args.get("username")));
+        if (username != null) {
+            qs.add("username=" + username);
+        }
+        String status = blankToNull(str(args.get("status")));
+        if (status != null) {
+            qs.add("status=" + status);
+        }
+        String action = blankToNull(str(args.get("action")));
+        if (action != null) {
+            qs.add("action=" + action);
+        }
+        if (!qs.isEmpty()) {
+            url.append("?").append(String.join("&", qs));
+        }
+        Map<String, Object> result = ok("已生成登录日志文件，正在下载", Map.of());
+        result.put("download", JsonMaps.of("url", url.toString(), "filename", "登录日志_" + stamp + ".xlsx"));
         return result;
     }
 
@@ -1085,6 +1166,15 @@ public class AiToolService {
 
     private static String vtypeText(String vtype) {
         return "temp".equals(vtype) ? "临时" : "住户";
+    }
+
+    private static String loginActionText(String action) {
+        return switch (action == null ? "" : action) {
+            case "login" -> "登录";
+            case "logout" -> "退出";
+            case "fail" -> "失败";
+            default -> action == null ? "" : action;
+        };
     }
 
     private static LocalDate parseDate(Object value) {

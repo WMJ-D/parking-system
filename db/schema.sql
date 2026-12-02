@@ -109,8 +109,39 @@ CREATE TABLE logs (
   username VARCHAR(50) NOT NULL,
   action VARCHAR(50) NOT NULL,
   detail VARCHAR(500) DEFAULT '',
+  method VARCHAR(10) NOT NULL DEFAULT '' COMMENT 'HTTP 方法',
+  path VARCHAR(300) NOT NULL DEFAULT '' COMMENT '接口路径',
+  query_string VARCHAR(1000) NOT NULL DEFAULT '' COMMENT '查询参数',
+  request_body MEDIUMTEXT NULL COMMENT '请求体(已脱敏)',
+  response_code INT NULL COMMENT 'HTTP 状态码',
+  response_body MEDIUMTEXT NULL COMMENT '响应体(已脱敏)',
+  ip VARCHAR(64) NOT NULL DEFAULT '',
+  user_agent VARCHAR(400) NOT NULL DEFAULT '',
+  duration_ms INT NULL COMMENT '耗时毫秒',
+  status VARCHAR(20) NOT NULL DEFAULT '' COMMENT 'success/fail',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) COMMENT '操作日志';
+
+CREATE TABLE login_logs (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(50) NOT NULL DEFAULT '' COMMENT '登录账号',
+  user_id INT NULL COMMENT '匹配到的用户ID',
+  action VARCHAR(20) NOT NULL COMMENT 'login/logout/fail',
+  status VARCHAR(20) NOT NULL COMMENT 'success/fail',
+  ip VARCHAR(64) DEFAULT '',
+  user_agent VARCHAR(400) DEFAULT '',
+  detail VARCHAR(200) DEFAULT '',
+  method VARCHAR(10) NOT NULL DEFAULT '',
+  path VARCHAR(300) NOT NULL DEFAULT '',
+  query_string VARCHAR(1000) NOT NULL DEFAULT '',
+  request_body TEXT NULL,
+  response_code INT NULL,
+  response_body TEXT NULL,
+  duration_ms INT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_login_logs_time (created_at),
+  INDEX idx_login_logs_user (username)
+) COMMENT '登录日志';
 -- ========== AI 助手 ==========
 CREATE TABLE ai_config (
   id TINYINT PRIMARY KEY DEFAULT 1,

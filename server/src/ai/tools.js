@@ -15,6 +15,7 @@ const TOOL_TITLES = {
   get_fee_rules: '收费规则',
   query_payments: '月卡缴费记录',
   query_logs: '操作日志',
+  query_login_logs: '登录日志',
   query_users: '系统用户',
   add_vehicle: '登记车辆',
   vehicle_entry: '车辆入场',
@@ -27,7 +28,8 @@ const TOOL_TITLES = {
   navigate_page: '页面跳转',
   export_income_report: '导出收入报表',
   export_records: '导出进出记录',
-  export_logs: '导出操作日志'
+  export_logs: '导出操作日志',
+  export_login_logs: '导出登录日志'
 };
 
 const spotStatusText = { free: '空闲', occupied: '占用', disabled: '停用' };
@@ -184,6 +186,22 @@ const toolDefs = [
   {
     type: 'function',
     function: {
+      name: 'query_login_logs',
+      description: '查询最近的登录日志（仅管理员）：登录成功、失败、退出。',
+      parameters: {
+        type: 'object',
+        properties: {
+          username: { type: 'string', description: '账号，支持模糊匹配' },
+          status: { type: 'string', description: 'success=成功，fail=失败' },
+          action: { type: 'string', description: 'login=登录，logout=退出，fail=失败' },
+          limit: { type: 'integer', description: '返回条数上限，默认15，最大50' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'query_users',
       description: '查询系统用户列表（仅管理员可用）。',
       parameters: {
@@ -332,7 +350,7 @@ const toolDefs = [
           page: {
             type: 'string',
             enum: ['dashboard', 'spots', 'vehicles', 'records', 'payments', 'debts', 'reports', 'rules', 'users', 'logs'],
-            description: '页面标识：dashboard=数据看板，spots=车位管理，vehicles=车辆管理，records=进出管理，payments=月卡缴费，debts=欠费管理，reports=报表中心，rules=收费规则，users=系统用户（仅管理员），logs=操作日志'
+            description: '页面标识：dashboard=数据看板，spots=车位管理，vehicles=车辆管理，records=进出管理，payments=月卡缴费，debts=欠费管理，reports=报表中心，rules=收费规则，users=系统用户（仅管理员），logs=操作日志，login-logs=登录日志（仅管理员）'
           },
           vehicle_id: { type: 'integer', description: '可选，跳转月卡缴费页时预选车辆ID' }
         },
@@ -373,6 +391,21 @@ const toolDefs = [
       name: 'export_logs',
       description: '导出系统操作日志 Excel 文件并触发浏览器下载。用户说"导出操作日志""下载日志"时调用。',
       parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'export_login_logs',
+      description: '导出登录日志 Excel 文件并触发浏览器下载。仅管理员可用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          username: { type: 'string', description: '账号，支持模糊匹配' },
+          status: { type: 'string', description: 'success=成功，fail=失败' },
+          action: { type: 'string', description: 'login=登录，logout=退出，fail=失败' }
+        }
+      }
     }
   }
 ];
@@ -597,6 +630,29 @@ async function queryLogs(args) {
     'SELECT username, action, detail, created_at FROM logs ORDER BY id DESC LIMIT ?', [limitOf(args.limit, 15)]);
   return ok(`最近 ${rows.length} 条操作日志`, {
     list: rows.map(r => ({ username: r.username, action: r.action, detail: r.detail || '', time: dt(r.created_at) }))
+  });
+}
+
+async function queryLoginLogs(args, user) {
+  if (user.role !== 'admin') return fail('仅管理员可以查询登录日志');
+  const conds = []; const params = [];
+  if (args.username) { conds.push('username LIKE ?'); params.push(`%${args.username}%`); }
+  if (args.status) { conds.push('status=?'); params.push(String(args.status)); }
+  if (args.action) { conds.push('action=?'); params.push(String(args.action)); }
+  const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+  const [rows] = await pool.query(
+    `SELECT username, action, status, ip, detail, created_at FROM login_logs ${where} ORDER BY id DESC LIMIT ?`,
+    [...params, limitOf(args.limit, 15)]);
+  const actionText = { login: '登录', logout: '退出', fail: '失败' };
+  return ok(`最近 ${rows.length} 条登录日志`, {
+    list: rows.map(r => ({
+      username: r.username,
+      action: actionText[r.action] || r.action,
+      status: r.status === 'success' ? '成功' : '失败',
+      ip: r.ip || '',
+      detail: r.detail || '',
+      time: dt(r.created_at)
+    }))
   });
 }
 
@@ -839,7 +895,8 @@ const PAGE_PATHS = {
   reports: '/reports',
   rules: '/rules',
   users: '/users',
-  logs: '/logs'
+  logs: '/logs',
+  'login-logs': '/login-logs'
 };
 const PAGE_NAMES = {
   dashboard: '数据看板',
@@ -851,13 +908,14 @@ const PAGE_NAMES = {
   reports: '报表中心',
   rules: '收费规则',
   users: '系统用户',
-  logs: '操作日志'
+  logs: '操作日志',
+  'login-logs': '登录日志'
 };
 
 function navigatePage(args, user) {
   const page = String(args.page || '');
   if (!PAGE_PATHS[page]) return fail(`未知页面：${page}`);
-  if (page === 'users' && user.role !== 'admin') return fail('仅管理员可以打开系统用户页面');
+  if ((page === 'users' || page === 'login-logs') && user.role !== 'admin') return fail('仅管理员可以打开该页面');
   const query = {};
   if (page === 'payments' && args.vehicle_id) query.vehicle_id = Number(args.vehicle_id);
   return {
@@ -915,6 +973,23 @@ function exportLogs() {
   };
 }
 
+function exportLoginLogs(args, user) {
+  if (user.role !== 'admin') return fail('仅管理员可以导出登录日志');
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const qs = [];
+  if (args.username) qs.push(`username=${encodeURIComponent(String(args.username))}`);
+  if (args.status) qs.push(`status=${encodeURIComponent(String(args.status))}`);
+  if (args.action) qs.push(`action=${encodeURIComponent(String(args.action))}`);
+  const url = '/api/export/login-logs' + (qs.length ? `?${qs.join('&')}` : '');
+  return {
+    ok: true,
+    summary: '已生成登录日志文件，正在下载',
+    download: { url, filename: `登录日志_${stamp}.xlsx` },
+    data: {}
+  };
+}
+
 /* ============================ 分发 ============================ */
 async function execTool(name, args = {}, user = {}) {
   switch (name) {
@@ -928,6 +1003,7 @@ async function execTool(name, args = {}, user = {}) {
     case 'get_fee_rules': return getFeeRules();
     case 'query_payments': return queryPayments(args);
     case 'query_logs': return queryLogs(args);
+    case 'query_login_logs': return queryLoginLogs(args, user);
     case 'query_users': return queryUsers(args, user);
     case 'add_vehicle': return addVehicle(args, user);
     case 'vehicle_entry': return vehicleEntry(args, user);
@@ -941,6 +1017,7 @@ async function execTool(name, args = {}, user = {}) {
     case 'export_income_report': return exportIncomeReport(args);
     case 'export_records': return exportRecords(args);
     case 'export_logs': return exportLogs();
+    case 'export_login_logs': return exportLoginLogs(args, user);
     default: return fail(`不支持的工具：${name}`);
   }
 }

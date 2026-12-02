@@ -4,8 +4,10 @@ import com.alibaba.excel.EasyExcel;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.zhibo.parking.common.JsonMaps;
 import com.zhibo.parking.common.MapNormalize;
+import com.zhibo.parking.entity.LoginLog;
 import com.zhibo.parking.entity.OpLog;
 import com.zhibo.parking.mapper.BizQueryMapper;
+import com.zhibo.parking.mapper.LoginLogMapper;
 import com.zhibo.parking.mapper.OpLogMapper;
 import com.zhibo.parking.security.AuthContext;
 import jakarta.servlet.http.HttpServletResponse;
@@ -28,12 +30,20 @@ public class ExportService {
 
     private final BizQueryMapper bizQueryMapper;
     private final OpLogMapper opLogMapper;
+    private final LoginLogMapper loginLogMapper;
     private final OpLogService opLogService;
+    private final LoginLogService loginLogService;
 
-    public ExportService(BizQueryMapper bizQueryMapper, OpLogMapper opLogMapper, OpLogService opLogService) {
+    public ExportService(BizQueryMapper bizQueryMapper,
+                         OpLogMapper opLogMapper,
+                         LoginLogMapper loginLogMapper,
+                         OpLogService opLogService,
+                         LoginLogService loginLogService) {
         this.bizQueryMapper = bizQueryMapper;
         this.opLogMapper = opLogMapper;
+        this.loginLogMapper = loginLogMapper;
         this.opLogService = opLogService;
+        this.loginLogService = loginLogService;
     }
 
     public void exportRecords(HttpServletResponse response, String start, String end) throws IOException {
@@ -103,6 +113,39 @@ public class ExportService {
                     row.getDetail() == null ? "" : row.getDetail()));
         }
         write(response, "操作日志_" + LocalDate.now().format(DAY) + ".xlsx", "操作日志", head, data);
+    }
+
+    public void exportLoginLogs(HttpServletResponse response, String username, String status, String action,
+                                String start, String end, Integer limitParam) throws IOException {
+        int limit = limitParam == null ? 10000 : limitParam;
+        limit = Math.min(Math.max(limit, 1), 50000);
+        var qw = loginLogService.buildQuery(username, status, action, start, end);
+        qw.orderByDesc("id").last("LIMIT " + limit);
+        List<LoginLog> rows = loginLogMapper.selectList(qw);
+        opLogService.log(AuthContext.require().username(), "导出登录日志", "共" + rows.size() + "条");
+        List<List<String>> head = headers("时间", "账号", "类型", "结果", "IP", "浏览器", "详情");
+        DateTimeFormatter ts = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+        List<List<Object>> data = new ArrayList<>();
+        for (LoginLog row : rows) {
+            data.add(List.of(
+                    row.getCreatedAt() == null ? "" : ts.format(row.getCreatedAt()),
+                    nz(row.getUsername()),
+                    loginActionText(row.getAction()),
+                    "success".equals(row.getStatus()) ? "成功" : "失败",
+                    nz(row.getIp()),
+                    nz(row.getUserAgent()),
+                    row.getDetail() == null ? "" : row.getDetail()));
+        }
+        write(response, "登录日志_" + LocalDate.now().format(DAY) + ".xlsx", "登录日志", head, data);
+    }
+
+    private static String loginActionText(String action) {
+        return switch (action == null ? "" : action) {
+            case "login" -> "登录";
+            case "logout" -> "退出";
+            case "fail" -> "失败";
+            default -> action == null ? "" : action;
+        };
     }
 
     private void write(HttpServletResponse response, String filename, String sheet,

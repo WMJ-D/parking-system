@@ -2,6 +2,8 @@ package com.zhibo.parking.service;
 
 import com.zhibo.parking.common.AppException;
 import com.zhibo.parking.common.BizException;
+import com.zhibo.parking.common.ClientInfo;
+import com.zhibo.parking.common.SensitiveMasker;
 import com.zhibo.parking.config.AppProperties;
 import com.zhibo.parking.entity.RefreshToken;
 import com.zhibo.parking.entity.SysUser;
@@ -11,6 +13,7 @@ import com.zhibo.parking.security.AuthContext;
 import com.zhibo.parking.security.CurrentUser;
 import com.zhibo.parking.security.JwtTokenProvider;
 import com.zhibo.parking.security.PasswordUtil;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
@@ -31,32 +34,42 @@ public class AuthService {
     private final RefreshTokenMapper refreshTokenMapper;
     private final JwtTokenProvider jwtTokenProvider;
     private final OpLogService opLogService;
+    private final LoginLogService loginLogService;
     private final long refreshTtlDays;
 
     public AuthService(SysUserMapper userMapper,
                        RefreshTokenMapper refreshTokenMapper,
                        JwtTokenProvider jwtTokenProvider,
                        AppProperties appProperties,
-                       OpLogService opLogService) {
+                       OpLogService opLogService,
+                       LoginLogService loginLogService) {
         this.userMapper = userMapper;
         this.refreshTokenMapper = refreshTokenMapper;
         this.jwtTokenProvider = jwtTokenProvider;
         this.opLogService = opLogService;
+        this.loginLogService = loginLogService;
         this.refreshTtlDays = appProperties.getJwt().getRefreshTtlDays();
     }
 
-    public Map<String, Object> login(String username, String password) {
+    public Map<String, Object> login(String username, String password, HttpServletRequest request) {
         if (isBlank(username) || isBlank(password)) {
             throw new BizException("请输入账号和密码");
         }
         SysUser user = userMapper.findByUsername(username);
         if (user == null || !PasswordUtil.verify(password, user.getPassword())) {
+            loginLogService.record(username, user == null ? null : user.getId(),
+                    "fail", "fail", ClientInfo.ip(request), ClientInfo.userAgent(request), "账号或密码错误",
+                    "POST", "/api/auth/login", "", SensitiveMasker.maskJson("{\"username\":\"" + username + "\"}"),
+                    200, "{\"code\":1,\"msg\":\"账号或密码错误\"}", null);
             throw new BizException("账号或密码错误");
         }
         cleanupExpired();
         Map<String, Object> data = issueTokenPair(user);
         data.put("user", userView(user));
-        opLogService.log(user.getUsername(), "登录系统", "");
+        loginLogService.record(user.getUsername(), user.getId(),
+                "login", "success", ClientInfo.ip(request), ClientInfo.userAgent(request), "登录成功",
+                "POST", "/api/auth/login", "", SensitiveMasker.maskJson("{\"username\":\"" + user.getUsername() + "\"}"),
+                200, "{\"code\":0,\"msg\":\"ok\",\"data\":{\"user\":{\"username\":\"" + user.getUsername() + "\",\"role\":\"" + user.getRole() + "\"}}}", null);
         return data;
     }
 
@@ -83,10 +96,23 @@ public class AuthService {
         return data;
     }
 
-    public void logout(String refreshToken) {
-        if (!isBlank(refreshToken)) {
-            refreshTokenMapper.deleteByToken(refreshToken);
+    public void logout(String refreshToken, HttpServletRequest request) {
+        if (isBlank(refreshToken)) {
+            return;
         }
+        RefreshToken row = refreshTokenMapper.findByToken(refreshToken);
+        if (row != null) {
+            SysUser user = userMapper.selectById(row.getUserId());
+            String username = user == null ? "" : user.getUsername();
+            Long userId = row.getUserId();
+            refreshTokenMapper.deleteByToken(refreshToken);
+            loginLogService.record(username, userId, "logout", "success",
+                    ClientInfo.ip(request), ClientInfo.userAgent(request), "退出登录",
+                    "POST", "/api/auth/logout", "", "{\"refreshToken\":\"******\"}",
+                    200, "{\"code\":0}", null);
+            return;
+        }
+        refreshTokenMapper.deleteByToken(refreshToken);
     }
 
     public Map<String, Object> me() {

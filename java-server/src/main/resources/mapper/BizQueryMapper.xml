@@ -118,4 +118,28 @@
         WHERE r.status='in' AND r.entry_time &lt; NOW() - INTERVAL 24 HOUR
         ORDER BY r.entry_time
     </select>
+
+    <select id="todayFeeMix" resultType="map">
+        SELECT
+            IFNULL(SUM(pay_status='paid'),0) paid_cnt,
+            IFNULL(SUM(pay_status='unpaid' AND fee&gt;0),0) unpaid_cnt,
+            IFNULL(SUM(pay_status='free' OR (pay_status&lt;&gt;'unpaid' AND IFNULL(actual_fee,0)=0 AND IFNULL(fee,0)=0)),0) free_cnt,
+            IFNULL(SUM(CASE WHEN pay_status='unpaid' AND fee&gt;0 THEN fee ELSE 0 END),0) unpaid_amount
+        FROM records
+        WHERE status='out' AND DATE(exit_time)=CURDATE()
+    </select>
+
+    <select id="debtOverview" resultType="map">
+        SELECT COUNT(DISTINCT plate_no) plates,
+               COUNT(*) cnt,
+               IFNULL(SUM(fee),0) total
+        FROM records
+        WHERE status='out' AND pay_status='unpaid' AND fee&gt;0
+    </select>
+
+    <select id="todayAvgHours" resultType="map">
+        SELECT IFNULL(AVG(TIMESTAMPDIFF(MINUTE, entry_time, exit_time))/60,0) avg_hours
+        FROM records
+        WHERE status='out' AND DATE(exit_time)=CURDATE()
+    </select>
 </mapper>

@@ -1,7 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const {
-  auth, adminOnly, log,
+  auth, adminOnly, log, loginLog, maskSensitive, cutText, clientIp, clientUa,
   issueTokenPair, rotateRefreshToken, revokeRefreshToken, revokeAllForUser, cleanupExpired
 } = require('./auth');
 const pool = require('./db');
@@ -13,18 +13,80 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+function inferOpAction(method, path) {
+  if (path.includes('/entry')) return '车辆入场';
+  if (path.includes('/exit')) return '车辆出场';
+  if (path.includes('/blacklist')) return '车辆黑名单';
+  if (path.includes('/settle')) return '结清欠费';
+  if (path.includes('/password')) return '修改密码';
+  const modules = [
+    ['/api/spots', '车位管理'], ['/api/zones', '分区管理'], ['/api/vehicles', '车辆管理'],
+    ['/api/records', '进出管理'], ['/api/payments', '月卡缴费'], ['/api/debts', '欠费管理'],
+    ['/api/rules', '收费规则'], ['/api/users', '系统用户'], ['/api/export', '数据导出'], ['/api/ai', 'AI 助手']
+  ];
+  const mod = (modules.find(([p]) => path.startsWith(p)) || [null, '系统'])[1];
+  const verb = method === 'POST' ? (path.includes('/export') ? '导出' : '新增') : method === 'DELETE' ? '删除' : '修改';
+  return verb + mod;
+}
+app.use((req, res, next) => {
+  const started = Date.now();
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    res.locals._jsonBody = body;
+    return origJson(body);
+  };
+  res.on('finish', async () => {
+    try {
+      const path = req.path || '';
+      if (!WRITE_METHODS.has(req.method) || !path.startsWith('/api/')) return;
+      if (path.startsWith('/api/auth/') || path.startsWith('/api/ai/chat')) return;
+      if (!req.user) return;
+      const duration = Date.now() - started;
+      const requestBody = cutText(JSON.stringify(maskSensitive(req.body || {})));
+      const responseBody = res.locals._jsonBody == null ? null : cutText(JSON.stringify(maskSensitive(res.locals._jsonBody)));
+      const query = req.url.includes('?') ? req.url.split('?')[1] : '';
+      const extra = {
+        method: req.method, path, query, requestBody, responseCode: res.statusCode, responseBody,
+        ip: clientIp(req), userAgent: clientUa(req), durationMs: duration,
+        status: res.statusCode < 400 ? 'success' : 'fail'
+      };
+      const [recent] = await pool.query(
+        "SELECT id FROM logs WHERE username=? AND created_at >= DATE_SUB(NOW(), INTERVAL 3 SECOND) ORDER BY id DESC LIMIT 1",
+        [req.user.username]);
+      if (recent.length) {
+        await pool.query(
+          `UPDATE logs SET method=?, path=?, query_string=?, request_body=?, response_code=?, response_body=?, ip=?, user_agent=?, duration_ms=?, status=?
+           WHERE id=? AND (path='' OR path IS NULL)`,
+          [extra.method, extra.path, extra.query, extra.requestBody, extra.responseCode, extra.responseBody,
+            extra.ip, extra.userAgent, extra.durationMs, extra.status, recent[0].id]);
+      } else {
+        await log(req.user.username, inferOpAction(req.method, path), `${req.method} ${path} → ${res.statusCode} (${duration}ms)`, extra);
+      }
+    } catch (e) { /* ignore */ }
+  });
+  next();
+});
+
 // ---------- 登录 ----------
 app.post('/api/auth/login', async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) return res.json({ code: 1, msg: '请输入账号和密码' });
   const [rows] = await pool.query('SELECT * FROM users WHERE username = ?', [username]);
   if (!rows.length || !require('bcryptjs').compareSync(password, rows[0].password)) {
+    await loginLog(username, rows[0]?.id || null, 'fail', 'fail', req, '账号或密码错误', {
+      method: 'POST', path: '/api/auth/login', requestBody: JSON.stringify({ username, password: '******' }),
+      responseCode: 200, responseBody: JSON.stringify({ code: 1, msg: '账号或密码错误' })
+    });
     return res.json({ code: 1, msg: '账号或密码错误' });
   }
   const u = rows[0];
   await cleanupExpired();
   const pair = await issueTokenPair(u);
-  await log(u.username, '登录系统');
+  await loginLog(u.username, u.id, 'login', 'success', req, '登录成功', {
+    method: 'POST', path: '/api/auth/login', requestBody: JSON.stringify({ username: u.username, password: '******' }),
+    responseCode: 200, responseBody: JSON.stringify({ code: 0, msg: 'ok', data: { user: { username: u.username, role: u.role } } })
+  });
   res.json({ code: 0, data: { ...pair, user: { id: u.id, username: u.username, name: u.name, role: u.role } } });
 });
 
@@ -44,7 +106,18 @@ app.post('/api/auth/refresh', async (req, res) => {
 // 退出登录：撤销 refresh token
 app.post('/api/auth/logout', async (req, res) => {
   const { refreshToken } = req.body || {};
-  if (refreshToken) await revokeRefreshToken(refreshToken);
+  if (refreshToken) {
+    const [rows] = await pool.query(
+      `SELECT rt.user_id, u.username FROM refresh_tokens rt LEFT JOIN users u ON u.id=rt.user_id WHERE rt.token=?`,
+      [refreshToken]);
+    await revokeRefreshToken(refreshToken);
+    if (rows.length) {
+      await loginLog(rows[0].username || '', rows[0].user_id, 'logout', 'success', req, '退出登录', {
+        method: 'POST', path: '/api/auth/logout', requestBody: JSON.stringify({ refreshToken: '******' }),
+        responseCode: 200, responseBody: JSON.stringify({ code: 0 })
+      });
+    }
+  }
   res.json({ code: 0 });
 });
 
@@ -106,6 +179,32 @@ app.get('/api/dashboard', auth, async (req, res) => {
     `SELECT r.plate_no, r.entry_time, s.spot_no, TIMESTAMPDIFF(HOUR, r.entry_time, NOW()) h
      FROM records r LEFT JOIN spots s ON s.id=r.spot_id
      WHERE r.status='in' AND r.entry_time < NOW() - INTERVAL 24 HOUR ORDER BY r.entry_time`);
+  const [inPark] = await pool.query("SELECT COUNT(*) c FROM records WHERE status='in'");
+  const [todayMix] = await pool.query(
+    `SELECT IFNULL(SUM(pay_status='paid'),0) paid_cnt,
+            IFNULL(SUM(pay_status='unpaid' AND fee>0),0) unpaid_cnt,
+            IFNULL(SUM(pay_status='free' OR (pay_status<>'unpaid' AND IFNULL(actual_fee,0)=0 AND IFNULL(fee,0)=0)),0) free_cnt,
+            IFNULL(SUM(CASE WHEN pay_status='unpaid' AND fee>0 THEN fee ELSE 0 END),0) unpaid_amount
+     FROM records WHERE status='out' AND DATE(exit_time)=CURDATE()`);
+  const [avgHours] = await pool.query(
+    `SELECT IFNULL(AVG(TIMESTAMPDIFF(MINUTE, entry_time, exit_time))/60,0) avg_hours
+     FROM records WHERE status='out' AND DATE(exit_time)=CURDATE()`);
+  const [debt] = await pool.query(
+    `SELECT COUNT(DISTINCT plate_no) plates, COUNT(*) cnt, IFNULL(SUM(fee),0) total
+     FROM records WHERE status='out' AND pay_status='unpaid' AND fee>0`);
+  const [resident] = await pool.query("SELECT COUNT(*) c FROM vehicles WHERE vtype='resident'");
+  const [tempVeh] = await pool.query("SELECT COUNT(*) c FROM vehicles WHERE vtype='temp'");
+  const [blacklist] = await pool.query("SELECT COUNT(*) c FROM vehicles WHERE blacklist=1");
+  const [monthlyActive] = await pool.query("SELECT COUNT(*) c FROM vehicles WHERE monthly_card=1 AND card_expire IS NOT NULL AND card_expire>=CURDATE()");
+  const [monthlyExpired] = await pool.query("SELECT COUNT(*) c FROM vehicles WHERE monthly_card=1 AND card_expire IS NOT NULL AND card_expire<CURDATE()");
+  const [monthPay] = await pool.query("SELECT COUNT(*) cnt, IFNULL(SUM(amount),0) amount FROM payments WHERE DATE_FORMAT(pay_time,'%Y-%m')=DATE_FORMAT(NOW(),'%Y-%m')");
+  const [zones] = await pool.query(
+    `SELECT z.id, z.name, COUNT(s.id) spot_count, SUM(s.status='free') free_count
+     FROM zones z LEFT JOIN spots s ON s.zone_id=z.id GROUP BY z.id ORDER BY z.id`);
+  const dayOfMonth = new Date().getDate() || 1;
+  const monthIncomeNum = Number(monthIncome[0].s) || 0;
+  const usable = Number(spotStat[0].total) - Number(spotStat[0].disabled || 0);
+  const occupancyRate = usable > 0 ? Math.round(Number(spotStat[0].occupied || 0) / usable * 100) : 0;
   res.json({ code: 0, data: {
     spots: spotStat[0], todayIn: todayIn[0].c, todayOut: todayOut[0].c,
     todayIncome: todayIncome[0].s, monthIncome: monthIncome[0].s,
@@ -115,7 +214,40 @@ app.get('/api/dashboard', auth, async (req, res) => {
       fixed: { total: Number(fixed.total), occupied: Number(fixed.occupied), bound: Number(fixed.bound) },
       temporary: { total: Number(temporary.total), occupied: Number(temporary.occupied) },
       bindRate
-    }
+    },
+    todayParked: inPark[0].c,
+    occupancyRate,
+    todayFee: {
+      paidCnt: Number(todayMix[0].paid_cnt || 0),
+      unpaidCnt: Number(todayMix[0].unpaid_cnt || 0),
+      freeCnt: Number(todayMix[0].free_cnt || 0),
+      unpaidAmount: Math.round(Number(todayMix[0].unpaid_amount || 0) * 100) / 100,
+      avgHours: Math.round(Number(avgHours[0].avg_hours || 0) * 10) / 10
+    },
+    debts: {
+      plates: Number(debt[0].plates || 0),
+      cnt: Number(debt[0].cnt || 0),
+      total: Math.round(Number(debt[0].total || 0) * 100) / 100
+    },
+    vehicleMix: {
+      resident: resident[0].c,
+      temp: tempVeh[0].c,
+      blacklist: blacklist[0].c,
+      monthlyActive: monthlyActive[0].c,
+      monthlyExpired: monthlyExpired[0].c
+    },
+    monthPayments: {
+      cnt: monthPay[0].cnt,
+      amount: Math.round(Number(monthPay[0].amount || 0) * 100) / 100,
+      avgDailyIncome: Math.round(monthIncomeNum / dayOfMonth * 100) / 100
+    },
+    zones: zones.map(z => ({
+      id: z.id,
+      name: z.name,
+      spot_count: Number(z.spot_count || 0),
+      free_count: Number(z.free_count || 0),
+      occupied: Math.max(Number(z.spot_count || 0) - Number(z.free_count || 0), 0)
+    }))
   }});
 });
 
@@ -244,6 +376,42 @@ app.get('/api/export/logs', auth, async (req, res, next) => {
       { header: '操作', width: 18 },
       { header: '详情', width: 60 }
     ], rows.map(r => [r.created_at, r.username, r.action, r.detail || '']));
+  } catch (e) {
+    next(e);
+  }
+});
+
+function loginActionText(action) {
+  return { login: '登录', logout: '退出', fail: '失败' }[action] || action || '';
+}
+
+function buildLoginLogWhere(query) {
+  const conds = []; const params = [];
+  if (query.username) { conds.push('username LIKE ?'); params.push(`%${query.username}%`); }
+  if (query.status) { conds.push('status = ?'); params.push(query.status); }
+  if (query.action) { conds.push('action = ?'); params.push(query.action); }
+  if (query.start) { conds.push('created_at >= ?'); params.push(query.start); }
+  if (query.end) { conds.push('created_at <= ?'); params.push(String(query.end).length <= 10 ? query.end + ' 23:59:59' : query.end); }
+  return { where: conds.length ? 'WHERE ' + conds.join(' AND ') : '', params };
+}
+
+app.get('/api/export/login-logs', auth, adminOnly, async (req, res, next) => {
+  try {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 10000, 1), 50000);
+    const { where, params } = buildLoginLogWhere(req.query);
+    const [rows] = await pool.query(
+      `SELECT created_at, username, action, status, ip, user_agent, detail FROM login_logs ${where} ORDER BY id DESC LIMIT ?`,
+      [...params, limit]);
+    await log(req.user.username, '导出登录日志', `共${rows.length}条`);
+    await sendExcel(res, `登录日志_${exportStamp()}.xlsx`, '登录日志', [
+      { header: '时间', width: 20 },
+      { header: '账号', width: 14 },
+      { header: '类型', width: 10 },
+      { header: '结果', width: 10 },
+      { header: 'IP', width: 18 },
+      { header: '浏览器', width: 40 },
+      { header: '详情', width: 30 }
+    ], rows.map(r => [r.created_at, r.username, loginActionText(r.action), r.status === 'success' ? '成功' : '失败', r.ip || '', r.user_agent || '', r.detail || '']));
   } catch (e) {
     next(e);
   }
@@ -591,9 +759,34 @@ app.delete('/api/users/:id', auth, adminOnly, async (req, res) => {
 app.get('/api/logs', auth, async (req, res) => {
   const { page = 1, size = 10 } = req.query;
   const [[{ total }]] = await pool.query('SELECT COUNT(*) total FROM logs');
-  const [rows] = await pool.query('SELECT * FROM logs ORDER BY id DESC LIMIT ? OFFSET ?',
+  const [rows] = await pool.query(
+    `SELECT id, username, action, detail, method, path, query_string, response_code, ip, duration_ms, status, created_at
+     FROM logs ORDER BY id DESC LIMIT ? OFFSET ?`,
     [Number(size), (page - 1) * Number(size)]);
   res.json({ code: 0, data: { list: rows, total } });
+});
+
+app.get('/api/logs/:id', auth, async (req, res) => {
+  const [rows] = await pool.query('SELECT * FROM logs WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.json({ code: 1, msg: '日志不存在' });
+  res.json({ code: 0, data: rows[0] });
+});
+
+app.get('/api/login-logs', auth, adminOnly, async (req, res) => {
+  const { page = 1, size = 10 } = req.query;
+  const { where, params } = buildLoginLogWhere(req.query);
+  const [[{ total }]] = await pool.query(`SELECT COUNT(*) total FROM login_logs ${where}`, params);
+  const [rows] = await pool.query(
+    `SELECT id, username, user_id, action, status, ip, user_agent, detail, method, path, query_string, response_code, duration_ms, created_at
+     FROM login_logs ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+    [...params, Number(size), (page - 1) * Number(size)]);
+  res.json({ code: 0, data: { list: rows, total } });
+});
+
+app.get('/api/login-logs/:id', auth, adminOnly, async (req, res) => {
+  const [rows] = await pool.query('SELECT * FROM login_logs WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.json({ code: 1, msg: '日志不存在' });
+  res.json({ code: 0, data: rows[0] });
 });
 
 // ---------- AI 助手 ----------
